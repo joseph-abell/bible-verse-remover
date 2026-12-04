@@ -1,0 +1,367 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Verse Stripper — Bible passage → Markdown</title>
+<style>
+  *,*::before,*::after{box-sizing:border-box}
+  body{margin:0;min-height:100vh;display:flex;flex-direction:column;background:#0d1015;color:#e7ebf3;
+       font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;
+         padding:12px 18px;border-bottom:1px solid #1e2532;background:#11151c}
+  h1{font-size:14px;margin:0;font-weight:600;letter-spacing:.03em;text-transform:uppercase;color:#9aa6bb}
+  h1 b{color:#7fd1ae;font-weight:600}
+  .toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  button,select,input[type=text]{font:inherit;color:#e7ebf3;background:#1a212c;border:1px solid #2a3444;
+    border-radius:9px;padding:7px 11px}
+  button{cursor:pointer;transition:background .12s}
+  button:hover{background:#222b39}
+  button.primary{background:#2f6f57;border-color:#3f8b6d;color:#f2fffa}
+  button.primary:hover{background:#367f63}
+  input[type=text]{min-width:170px}
+  input[type=text]::placeholder{color:#66708a}
+  label.opt{display:inline-flex;align-items:center;gap:6px;color:#a8b2c6;font-size:13px;user-select:none}
+  input[type=checkbox]{accent-color:#4f9f7f;width:15px;height:15px;margin:0}
+  main{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px 18px 8px}
+  .pane{display:flex;flex-direction:column;gap:8px;min-height:0}
+  .pane-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .pane-top h2{margin:0;font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#7c869c;font-weight:600}
+  textarea,pre{flex:1;width:100%;min-height:34vh;margin:0;overflow:auto;border:1px solid #222b39;border-radius:12px;
+    background:#11161d;color:#dfe6f2;padding:14px;font:13px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
+  textarea{resize:none}
+  textarea:focus,pre:focus{outline:2px solid #2f6f57;outline-offset:-2px}
+  pre{white-space:pre-wrap;word-break:break-word}
+  .tabs{display:flex;gap:6px}
+  .tab{font-size:12px;padding:5px 10px;border-radius:8px;background:transparent;border:1px solid transparent;color:#8b94a6}
+  .tab.active{background:#1a212c;border-color:#2a3444;color:#e7ebf3}
+  #preview{flex:1;min-height:34vh;overflow:auto;border:1px solid #222b39;border-radius:12px;background:#11161d;
+    padding:18px 22px;font:17px/1.75 Georgia,"Iowan Old Style","Times New Roman",serif;color:#e9edf5}
+  #preview h1,#preview h2,#preview h3{font-family:inherit;line-height:1.3;margin:0 0 .6em}
+  #preview h1{font-size:1.7em}#preview h2{font-size:1.32em;color:#c8f2e0}#preview h3{font-size:1.12em}
+  #preview p{margin:0 0 1em}#preview p:last-child{margin-bottom:0}
+  #preview .empty{color:#5d6780;font-style:italic}
+  footer{display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;justify-content:space-between;
+    padding:6px 20px 14px;color:#6f7a90;font-size:12px}
+  [hidden]{display:none!important}
+  @media (max-width:900px){main{grid-template-columns:1fr}textarea,pre,#preview{min-height:30vh}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Verse <b>Stripper</b></h1>
+  <div class="toolbar">
+    <input type="text" id="title" placeholder="Title, e.g. Psalm 23 (optional)" autocomplete="off">
+    <select id="layout" title="How source line breaks are treated">
+      <option value="keep">Layout: preserve line breaks</option>
+      <option value="auto" selected>Layout: auto (prose flows, poetry breaks)</option>
+      <option value="merge">Layout: merge into paragraphs</option>
+    </select>
+    <label class="opt"><input type="checkbox" id="lenient"> Lenient (off-sequence numbers too)</label>
+    <button id="sample" type="button">Sample</button>
+    <button id="clear" type="button">Clear</button>
+    <button id="copy" class="primary" type="button">Copy Markdown</button>
+    <button id="download" type="button">Download .md</button>
+  </div>
+</header>
+
+<main>
+  <section class="pane">
+    <div class="pane-top"><h2>Passage with verse numbers</h2></div>
+    <textarea id="src" spellcheck="false" placeholder="Paste here. Verse numbers anywhere are handled: line starts (12, 12., [12], ¹²), mid-paragraph run-in (…the deep. 3 And God said…), 3:16 style, superscripts, HTML from BibleGateway."></textarea>
+  </section>
+
+  <section class="pane">
+    <div class="pane-top">
+      <h2>Output</h2>
+      <div class="tabs">
+        <button class="tab active" id="tab-md" type="button">Markdown</button>
+        <button class="tab" id="tab-pv" type="button">Preview</button>
+      </div>
+    </div>
+    <pre id="out" tabindex="0"></pre>
+    <div id="preview" hidden></div>
+  </section>
+</main>
+
+<footer>
+  <span id="stats">0 words · 0 verse markers removed</span>
+  <span>Pure client-side · nothing leaves your browser</span>
+</footer>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ───────────── HTML / whitespace normalisation ───────────── */
+
+  function toPlainText(raw) {
+    let s = String(raw).replace(/\r\n?/g, '\n');
+    if (/<\/?(?:p|br|div|sup|span|i|b|em|strong|h[1-6]|li)\b/i.test(s)) {
+      s = s
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(?:p|div|h[1-6]|li)>/gi, '\n\n')
+        .replace(/<(i|em)\b[^>]*>/gi, '<em>').replace(/<\/(?:i|em)>/gi, '</em>')
+        .replace(/<(b|strong)\b[^>]*>/gi, '<strong>').replace(/<\/(?:b|strong)>/gi, '</strong>')
+        .replace(/<sup\b[^>]*>[\s\S]*?<\/sup>/gi, '')     // verse superscripts go entirely
+        .replace(/<[^>]*>/g, '')
+        .replace(/[ \t]*\n[ \t]*/g, '\n');
+      const ta = document.createElement('textarea');
+      ta.innerHTML = s;                                  // decode &amp; &#8217; &nbsp; …
+      s = ta.value;
+    }
+    return s.replace(/\u00a0/g, ' ');
+  }
+
+  /* ───────────── marker removal: delete by index, keep bytes ───────────── */
+
+  const AFTER_OK = /[\p{Lu}\p{N}"'“‘(\[]/u;      // a verse starts with cap/number/quote/bracket
+  const BEFORE_WORD = /\b(?:chapters?|chap|verses?|vv?|psalms?|ps|pages?|p|lines?|nos?|numbers?|sections?|steps?|items?|figs?|vols?|cf|rule)\.[ \t]*$/i;
+
+  function removeVerseNumbers(text, lenient) {
+    const n = text.length;
+    const del = new Uint8Array(n);
+    let removed = 0;
+    const kill = (a, b) => { for (let x = a; x < b && x < n; x++) del[x] = 1; };
+
+    // Unicode superscript digits are never anything but verse numbers.
+    for (const m of text.matchAll(/[\u00B9\u00B2\u00B3\u2070-\u2079]+/g)) { kill(m.index, m.index + m[0].length); removed++; }
+
+    let expected = null;   // next number in the running sequence
+    let i = 0;
+
+    while (i < n) {
+      const c0 = text.charCodeAt(i);
+      if (c0 < 48 || c0 > 57 || del[i]) { i++; continue; }
+
+      let j = i;
+      while (j < n && text.charCodeAt(j) >= 48 && text.charCodeAt(j) <= 57) j++;
+      if (j - i > 3) { i = j; continue; }                 // 1000, 144000, years
+      const value = +text.slice(i, j);
+
+      /* before: optional ^ ( [ then a boundary */
+      let p = i - 1, openers = 0;
+      while (p >= 0 && (text[p] === '[' || text[p] === '(' || text[p] === '^')) { p--; openers++; }
+      const before = p >= 0 ? text[p] : '\n';
+      const atLineStart = before === '\n';
+      const boundedBefore = atLineStart || before === ' ' || before === '\t';
+
+      /* after: optional :verse, optional . ) ] , whitespace, capital */
+      let k = j, chapterVerse = null;
+      if (text[k] === ':' && /[0-9]/.test(text[k + 1] || '')) {
+        let q = k + 1;
+        while (q < n && text.charCodeAt(q) >= 48 && text.charCodeAt(q) <= 57) q++;
+        if (q - (k + 1) <= 3) { chapterVerse = +text.slice(k + 1, q); k = q; }
+      }
+      if (text[k] === '.' || text[k] === ')' || text[k] === ']') {
+        if (/[0-9]/.test(text[k + 1] || '')) { i = j; continue; }   // 12.5 · 12.34 · 3)9
+        k++;
+      }
+      let s = k;
+      while (s < n && (text[s] === ' ' || text[s] === '\t')) s++;
+      const hadGap = s > k;
+      const after = text[s];
+      const atLineEnd = after === undefined || after === '\n';
+      const boundedAfter = atLineEnd || (hadGap && AFTER_OK.test(after));
+
+      if (!boundedBefore || !boundedAfter) { i = j; continue; }
+      if (chapterVerse !== null && !atLineStart) { i = j; continue; }        // cross-reference
+      if (BEFORE_WORD.test(text.slice(Math.max(0, p - 14), p + 1))) { i = j; continue; }
+
+      let accept;
+      if (expected === null) accept = true;                                  // seed
+      else if (value === expected) accept = true;                            // sequence
+      else if (atLineStart && value === 1) accept = true;                    // chapter restart
+      else accept = lenient;
+      if (!accept) { i = j; continue; }
+
+      kill(i - openers, s);          // number + brackets + trailing punctuation + gap
+      removed++;
+      expected = value + 1;
+      i = s;
+    }
+
+    let out = '';
+    for (let x = 0; x < n; x++) if (!del[x]) out += text[x];
+    return { text: out, removed };
+  }
+
+  /* ───────────── structure → markdown ───────────── */
+
+  const escMd = s => s
+    .replace(/^(\s*)([#>])/, '$1\\$2')
+    .replace(/([\\`*_])/g, '\\$1')
+    .replace(/^(\s*)([-+])\s/, '$1\\$2 ');
+
+  function isLabel(line) {
+    if (line.length > 60) return false;
+    if (/^(?:chapter|psalm|song of|book|part|section|lesson|reading|the (?:holy )?bible|gospel)\b/i.test(line)
+        && line.split(/\s+/).length <= 8) return true;
+    return /^(?:\d\s?)?[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?\s+\d+(?:\s*[:\u2013-]\s*\d+)?$/.test(line);
+  }
+
+  const smartTitle = t => t.replace(/\s+/g, ' ').trim();
+
+  function looksLikePoetry(lines) {
+    if (lines.length < 3) return false;
+    return lines.filter(l => l.length <= 70).length / lines.length >= 0.7;
+  }
+
+  function blocksOf(text) {
+    const blocks = [];
+    let cur = [];
+    for (const line of text.split('\n')) {
+      const t = line.trim();
+      if (!t) { if (cur.length) { blocks.push(cur); cur = []; } }
+      else cur.push(t);
+    }
+    if (cur.length) blocks.push(cur);
+    return blocks;
+  }
+
+  function toMarkdown(cleaned, opts) {
+    const out = [];
+    let buf = [];
+
+    const flush = () => {
+      if (!buf.length) return;
+      const br = opts.layout === 'keep' ? '  \n'
+               : opts.layout === 'merge' ? ' '
+               : (looksLikePoetry(buf) ? '  \n' : ' ');
+      out.push(buf.map(escMd).join(br));
+      buf = [];
+    };
+
+    for (const block of blocksOf(cleaned)) {
+      for (const line of block) {
+        const h = /^(#{1,6})[ \t]+(.+)$/.exec(line);
+        if (h) { flush(); out.push('#'.repeat(Math.min(6, h[1].length)) + ' ' + escMd(h[2])); continue; }
+        if (isLabel(line)) { flush(); out.push('## ' + escMd(smartTitle(line))); continue; }
+        buf.push(line);
+      }
+      flush();
+    }
+
+    const md = opts.title ? ['## ' + escMd(opts.title), ...out] : out;
+    return md.join('\n\n').replace(/[ \t]+$/gm, m => (m.includes('\n') ? m : m.replace(/^[ \t]+$/, ''))).trim();
+  }
+
+  function convert(raw, opts) {
+    const plain = toPlainText(raw);
+    const { text, removed } = removeVerseNumbers(plain, opts.lenient);
+    return { markdown: toMarkdown(text, opts), removed };
+  }
+
+  /* ───────────── preview ───────────── */
+
+  function mdToHtml(md) {
+    const inline = s => {
+      const guards = [];
+      let t = s.replace(/<\/?(?:em|strong)>/gi, m => { guards.push(m); return `\u0000${guards.length - 1}\u0000`; });
+      t = t.replace(/\\([\\`*_{}\[\]()#+\-.!>|])/g, '$1')
+           .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+           .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+           .replace(/(^|[^*])\*([^*\s][^*]*?)\*(?!\*)/g, '$1<em>$2</em>');
+      return t.replace(/\u0000(\d+)\u0000/g, (_, i) => guards[+i]);
+    };
+    return md.split(/\n{2,}/).map(block => {
+      const h = /^(#{1,6})[ \t]+([\s\S]+)$/.exec(block);
+      if (h) return `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`;
+      return `<p>${inline(block).replace(/ {2}\n/g, '<br>').replace(/\n+/g, ' ')}</p>`;
+    }).join('\n');
+  }
+
+  /* ───────────── UI ───────────── */
+
+  const SAMPLE = `Genesis 1
+1 In the beginning God created the heaven and the earth. 2 And the earth was without form, and void; and darkness was upon the face of the deep. And the Spirit of God moved upon the face of the waters. 3 And God said, Let there be light: and there was light. 4 And God saw the light, that it was good: and God divided the light from the darkness. 5 And God called the light Day, and the darkness he called Night. And the evening and the morning were the first day.`;
+
+  const el = {};
+  for (const id of ['src','out','preview','layout','lenient','title','stats','tab-md','tab-pv','copy','download','sample','clear'])
+    el[id] = document.getElementById(id);
+
+  let lastMd = '';
+  let timer = 0;
+
+  function render() {
+    const opts = {
+      layout: el.layout.value,
+      lenient: el.lenient.checked,
+      title: el.title.value.trim()
+    };
+
+    const res = el.src.value.trim() ? convert(el.src.value, opts) : { markdown: '', removed: 0 };
+    lastMd = res.markdown;
+
+    el.out.textContent = res.markdown;
+    el.preview.innerHTML = res.markdown ? mdToHtml(res.markdown) : '<p class="empty">Markdown preview will appear here.</p>';
+
+    const words = res.markdown ? res.markdown.split(/\s+/).filter(Boolean).length : 0;
+    el.stats.textContent = `${words} ${words === 1 ? 'word' : 'words'} · ${res.removed} verse ${res.removed === 1 ? 'marker' : 'markers'} removed`;
+
+    try { localStorage.setItem('verse-stripper', JSON.stringify({ src: el.src.value, ...opts })); } catch (_) {}
+  }
+
+  const schedule = () => { clearTimeout(timer); timer = setTimeout(render, 70); };
+
+  function setTab(preview) {
+    el['tab-md'].classList.toggle('active', !preview);
+    el['tab-pv'].classList.toggle('active', preview);
+    el.out.hidden = preview;
+    el.preview.hidden = !preview;
+  }
+
+  el['tab-md'].addEventListener('click', () => setTab(false));
+  el['tab-pv'].addEventListener('click', () => setTab(true));
+  el.src.addEventListener('input', schedule);
+  el.title.addEventListener('input', schedule);
+  [el.layout, el.lenient].forEach(n => n.addEventListener('change', render));
+
+  el.sample.addEventListener('click', () => {
+    el.src.value = SAMPLE;
+    el.title.value = 'Genesis 1';
+    setTab(true);
+    render();
+  });
+
+  el.clear.addEventListener('click', () => { el.src.value = ''; el.title.value = ''; render(); el.src.focus(); });
+
+  el.copy.addEventListener('click', async () => {
+    if (!lastMd) return;
+    try { await navigator.clipboard.writeText(lastMd); }
+    catch (_) {
+      const ta = document.createElement('textarea');
+      ta.value = lastMd; document.body.appendChild(ta); ta.select();
+      document.execCommand('copy'); ta.remove();
+    }
+    const label = el.copy.textContent;
+    el.copy.textContent = 'Copied ✓';
+    setTimeout(() => { el.copy.textContent = label; }, 1400);
+  });
+
+  el.download.addEventListener('click', () => {
+    if (!lastMd) return;
+    const slug = (el.title.value.trim() || 'passage').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    const url = URL.createObjectURL(new Blob([lastMd + '\n'], { type: 'text/markdown;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url; a.download = `${slug || 'passage'}.md`; a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  try {
+    const saved = JSON.parse(localStorage.getItem('verse-stripper') || 'null');
+    if (saved) {
+      if (typeof saved.src === 'string') el.src.value = saved.src;
+      if (saved.title) el.title.value = saved.title;
+      if (saved.layout) el.layout.value = saved.layout;
+      if (typeof saved.lenient === 'boolean') el.lenient.checked = saved.lenient;
+    }
+  } catch (_) {}
+
+  setTab(false);
+  render();
+})();
+</script>
+</body>
+</html>
