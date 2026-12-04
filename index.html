@@ -69,7 +69,7 @@
 <main>
   <section class="pane">
     <div class="pane-top"><h2>Passage with verse numbers</h2></div>
-    <textarea id="src" spellcheck="false" placeholder="Paste here. Verse numbers anywhere are handled: line starts (12, 12., [12], ¹²), mid-paragraph run-in (…the deep. 3 And God said…), 3:16 style, superscripts, HTML from BibleGateway."></textarea>
+    <textarea id="src" spellcheck="false" placeholder="Paste here. Verse numbers anywhere are handled: glued run-in (1In the beginning, 3And God said, 13children born, 15(John testified), line starts (12, 12., [12], ¹²), spaced run-in (…the deep. 3 And God said…), 3:16 style, superscripts, HTML from BibleGateway."></textarea>
   </section>
 
   <section class="pane">
@@ -114,16 +114,46 @@
     return s.replace(/\u00a0/g, ' ');
   }
 
+  /* ───────────── section titles ───────────── */
+
+  // A title is short, unpunctuated, starts with a capital and sits directly
+  // above a line that begins with a verse number ("The Word Became Flesh").
+  const TITLE_NOISE = /[.,;:!?"()\[\]\u2013\u2014\d]/;
+
+  function markTitles(text) {
+    const lines = text.split('\n');
+    for (let x = 0; x < lines.length; x++) {
+      const line = lines[x].trim();
+      if (!line || line.length > 60 || /^[#\d]/.test(line)) continue;
+      if (TITLE_NOISE.test(line)) continue;
+      if (line.split(/\s+/).length > 9) continue;
+      if (!/^\p{Lu}/u.test(line)) continue;
+      if (!/^\d/.test((lines[x + 1] || '').trim())) continue;
+      lines[x] = '## ' + line;
+    }
+    return lines.join('\n');
+  }
+
+  // "Line = paragraph" sources (e.g. NIV with glued verse numbers): most lines
+  // start with a numeral. Detected before the numbers are deleted.
+  function versePerLine(raw) {
+    const lines = raw.split('\n').map(l => l.trim()).filter(Boolean);
+    if (lines.length < 4) return false;
+    const numbered = lines.filter(l => /^\d/.test(l)).length;
+    return numbered >= 3 && numbered / lines.length >= 0.35;
+  }
+
   /* ───────────── marker removal: delete by index, keep bytes ───────────── */
 
-  const AFTER_OK = /[\p{Lu}\p{N}"'“‘(\[]/u;      // a verse starts with cap/number/quote/bracket
+  const AFTER_OK  = /[\p{Lu}\p{N}"'“‘(\[]/u;   // spaced verse: cap/number/quote/bracket
+  const GLUED_OK = /[A-Za-z"'“‘(\[]/;         // glued verse: letter/quote/bracket, no space
   const BEFORE_WORD = /\b(?:chapters?|chap|verses?|vv?|psalms?|ps|pages?|p|lines?|nos?|numbers?|sections?|steps?|items?|figs?|vols?|cf|rule)\.[ \t]*$/i;
 
   function removeVerseNumbers(text, lenient) {
     const n = text.length;
     const del = new Uint8Array(n);
     let removed = 0;
-    const kill = (a, b) => { for (let x = a; x < b && x < n; x++) del[x] = 1; };
+    const kill = (a, b) => { for (let x = Math.max(0, a); x < b && x < n; x++) del[x] = 1; };
 
     // Unicode superscript digits are never anything but verse numbers.
     for (const m of text.matchAll(/[\u00B9\u00B2\u00B3\u2070-\u2079]+/g)) { kill(m.index, m.index + m[0].length); removed++; }
@@ -146,8 +176,9 @@
       const before = p >= 0 ? text[p] : '\n';
       const atLineStart = before === '\n';
       const boundedBefore = atLineStart || before === ' ' || before === '\t';
+      if (!boundedBefore) { i = j; continue; }
 
-      /* after: optional :verse, optional . ) ] , whitespace, capital */
+      /* after: optional :verse, optional . ) ] , whitespace */
       let k = j, chapterVerse = null;
       if (text[k] === ':' && /[0-9]/.test(text[k + 1] || '')) {
         let q = k + 1;
@@ -163,15 +194,23 @@
       const hadGap = s > k;
       const after = text[s];
       const atLineEnd = after === undefined || after === '\n';
-      const boundedAfter = atLineEnd || (hadGap && AFTER_OK.test(after));
+      const inSequence = expected !== null && value === expected;
 
-      if (!boundedBefore || !boundedAfter) { i = j; continue; }
+      /* after-boundary: line end · gap + capital/number/quote/bracket ·
+         glued letter/quote/bracket (the "3And God said" format) */
+      let boundedAfter;
+      if (atLineEnd) boundedAfter = true;
+      else if (hadGap) boundedAfter = AFTER_OK.test(after);
+      else if (GLUED_OK.test(after)) boundedAfter = /[A-Z]/.test(after) || inSequence || lenient;
+      else boundedAfter = false;
+      if (!boundedAfter) { i = j; continue; }
+
       if (chapterVerse !== null && !atLineStart) { i = j; continue; }        // cross-reference
       if (BEFORE_WORD.test(text.slice(Math.max(0, p - 14), p + 1))) { i = j; continue; }
 
       let accept;
-      if (expected === null) accept = true;                                  // seed
-      else if (value === expected) accept = true;                            // sequence
+      if (expected === null) accept = !atLineEnd;                            // seed must lead into text
+      else if (inSequence) accept = true;                                    // sequence
       else if (atLineStart && value === 1) accept = true;                    // chapter restart
       else accept = lenient;
       if (!accept) { i = j; continue; }
@@ -208,14 +247,17 @@
     return lines.filter(l => l.length <= 70).length / lines.length >= 0.7;
   }
 
-  function blocksOf(text) {
+  // starts[idx] === true → that source line began with a verse number, so it
+  // opens a new paragraph (its number has already been deleted by now).
+  function blocksOf(text, starts) {
     const blocks = [];
     let cur = [];
-    for (const line of text.split('\n')) {
+    text.split('\n').forEach((line, idx) => {
       const t = line.trim();
-      if (!t) { if (cur.length) { blocks.push(cur); cur = []; } }
-      else cur.push(t);
-    }
+      if (!t) { if (cur.length) { blocks.push(cur); cur = []; } return; }
+      if (starts && cur.length && (starts[idx] || /^#{1,6}[ \t]/.test(t))) { blocks.push(cur); cur = []; }
+      cur.push(t);
+    });
     if (cur.length) blocks.push(cur);
     return blocks;
   }
@@ -233,7 +275,7 @@
       buf = [];
     };
 
-    for (const block of blocksOf(cleaned)) {
+    for (const block of blocksOf(cleaned, opts.starts)) {
       for (const line of block) {
         const h = /^(#{1,6})[ \t]+(.+)$/.exec(line);
         if (h) { flush(); out.push('#'.repeat(Math.min(6, h[1].length)) + ' ' + escMd(h[2])); continue; }
@@ -244,13 +286,15 @@
     }
 
     const md = opts.title ? ['## ' + escMd(opts.title), ...out] : out;
-    return md.join('\n\n').replace(/[ \t]+$/gm, m => (m.includes('\n') ? m : m.replace(/^[ \t]+$/, ''))).trim();
+    return md.join('\n\n').trim();     // never strip hard-break spaces
   }
 
   function convert(raw, opts) {
     const plain = toPlainText(raw);
-    const { text, removed } = removeVerseNumbers(plain, opts.lenient);
-    return { markdown: toMarkdown(text, opts), removed };
+    const marked = markTitles(plain);
+    const starts = versePerLine(marked) ? marked.split('\n').map(l => /^\d/.test(l.trim())) : null;
+    const { text, removed } = removeVerseNumbers(marked, opts.lenient);
+    return { markdown: toMarkdown(text, { ...opts, starts }), removed };
   }
 
   /* ───────────── preview ───────────── */
@@ -274,8 +318,10 @@
 
   /* ───────────── UI ───────────── */
 
-  const SAMPLE = `Genesis 1
-1 In the beginning God created the heaven and the earth. 2 And the earth was without form, and void; and darkness was upon the face of the deep. And the Spirit of God moved upon the face of the waters. 3 And God said, Let there be light: and there was light. 4 And God saw the light, that it was good: and God divided the light from the darkness. 5 And God called the light Day, and the darkness he called Night. And the evening and the morning were the first day.`;
+  const SAMPLE = `The Word Became Flesh
+1In the beginning was the Word, and the Word was with God, and the Word was God. 2He was with God in the beginning. 3Through him all things were made; without him nothing was made that has been made. 4In him was life, and that life was the light of all mankind. 5The light shines in the darkness, and the darkness has not overcome it.
+6There was a man sent from God whose name was John. 7He came as a witness to testify concerning that light, so that through him all might believe. 8He himself was not the light; he came only as a witness to the light.
+9The true light that gives light to everyone was coming into the world. 10He was in the world, and though the world was made through him, the world did not recognize him.`;
 
   const el = {};
   for (const id of ['src','out','preview','layout','lenient','title','stats','tab-md','tab-pv','copy','download','sample','clear'])
@@ -320,7 +366,7 @@
 
   el.sample.addEventListener('click', () => {
     el.src.value = SAMPLE;
-    el.title.value = 'Genesis 1';
+    el.title.value = 'John 1';
     setTab(true);
     render();
   });
